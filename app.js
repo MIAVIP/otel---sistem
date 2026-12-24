@@ -849,14 +849,54 @@ window.permanentlyDeleteJob = async (id,version,button) => {
   finally{setBusy(button,false);}
 };
 
+function showInvoiceOpenFallback(url,name){
+  const dialog=$("invoiceOpenDialog");
+  if(!dialog||typeof dialog.showModal!=="function"){
+    window.location.assign(url);
+    return;
+  }
+  $("invoiceOpenName").textContent=name||"Fatura PDF";
+  $("invoiceOpenNewTab").href=url;
+  $("invoiceOpenSameTab").href=url;
+  // Remove signed links when dismissed; the bucket remains private.
+  dialog.onclose=()=>{
+    $("invoiceOpenNewTab").removeAttribute("href");
+    $("invoiceOpenSameTab").removeAttribute("href");
+  };
+  if(!dialog.open)dialog.showModal();
+}
+
 window.openDocument = async id => {
-  const tab=window.open("about:blank","_blank");
+  let tab=null;
   try {
-    const {data,error}=await db.from("job_documents").select("storage_path,legacy_data_url,original_name").eq("id",id).single(); if(error) throw error;
-    if(data.storage_path){const {data:signed,error:signError}=await db.storage.from("invoices").createSignedUrl(data.storage_path,300);if(signError)throw signError;tab.location=signed.signedUrl;}
-    else if(data.legacy_data_url) {const url=URL.createObjectURL(dataUrlToBlob(data.legacy_data_url));tab.location=url;setTimeout(()=>URL.revokeObjectURL(url),300000);}
-    else throw new Error("Dosya bulunamadı");
-  }catch(error){tab?.close();handleError(error,"Fatura açılamadı");}
+    // Open synchronously, before any network request, to preserve user activation.
+    try{
+      tab=window.open("about:blank","_blank");
+      if(tab)tab.opener=null;
+    }catch(e){tab=null;}
+    const {data,error}=await db.from("job_documents").select("storage_path,legacy_data_url,original_name").eq("id",id).single();
+    if(error)throw error;
+    let url;
+    if(data.storage_path){
+      const {data:signed,error:signError}=await db.storage.from("invoices").createSignedUrl(data.storage_path,300);
+      if(signError)throw signError;
+      url=signed?.signedUrl;
+    }else if(data.legacy_data_url){
+      url=URL.createObjectURL(dataUrlToBlob(data.legacy_data_url));
+      setTimeout(()=>URL.revokeObjectURL(url),300000);
+    }
+    if(!url)throw new Error("Dosya bulunamadı");
+    if(tab&&!tab.closed){
+      try{tab.location.replace(url);return;}
+      catch(e){try{tab.close();}catch{}}
+    }
+    // A blocked popup is not a missing invoice. Offer a real link that can
+    // also open in this tab without discarding an unsaved form automatically.
+    showInvoiceOpenFallback(url,data.original_name);
+  }catch(error){
+    try{tab?.close();}catch{}
+    handleError(error,"Fatura açılamadı");
+  }
 };
 
 async function addCompanyFromForm() {
