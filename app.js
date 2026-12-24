@@ -418,6 +418,30 @@ async function loadDashboard() {
 }
 
 async function fetchJobs({search="", hotelInvoice="", customerInvoice="", payment="", companyId="", jobType="", dateField="check_in", dateFrom="", dateTo="", currency="", paymentMethod="", sort="created_desc", includeDeleted=false, onlyDeleted=false, limit=PAGE_SIZE, offset=0}={}) {
+  // A pasted activity record ID is an exact lookup, independent of other filters.
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search.trim())) {
+    let q=db.from("jobs").select("*").eq("id",search.trim());
+    if(onlyDeleted)q=q.not("deleted_at","is",null);
+    else if(!includeDeleted)q=q.is("deleted_at",null);
+    const {data:job,error}=await q.maybeSingle();
+    if(error)throw error;
+    if(!job)return {items:[],total:0};
+    if(offset>0)return {items:[],total:1};
+    const [company,links,docs]=await Promise.all([
+      db.from("companies").select("name").eq("id",job.company_id).maybeSingle(),
+      db.from("job_customers").select("customer_id").eq("job_id",job.id),
+      db.from("job_documents").select("id,kind,original_name,storage_path,mime_type,size_bytes,created_at").eq("job_id",job.id).is("deleted_at",null)
+    ]);
+    for(const r of [company,links,docs])if(r.error)throw r.error;
+    const customerIds=(links.data||[]).map(l=>l.customer_id);
+    let customers=[];
+    if(customerIds.length){
+      const r=await db.from("customers").select("id,name").in("id",customerIds);
+      if(r.error)throw r.error;
+      customers=r.data||[];
+    }
+    return {items:[{...job,company_name:company.data?.name||"-",card_name:state.cards.find(c=>c.id===job.payment_card_id)?.name||"",customers,documents:docs.data||[]}],total:1};
+  }
   const {data,error} = await db.rpc("search_jobs_v3", {
     p_search:search, p_hotel_invoice_status:hotelInvoice, p_customer_invoice_status:customerInvoice,
     p_payment_status:payment, p_company_id:companyId||null, p_job_type:jobType,
@@ -506,6 +530,16 @@ async function attachLastChanges(jobs){
     jobs.forEach(j=>j.lastChange=byId.get(String(j.id)));
   }catch(e){jobs.forEach(j=>j.activityUnavailable=true);console.warn("İşlem geçmişi yüklenemedi",e);}
 }
+window.copyActivityId=async button=>{
+  try { await navigator.clipboard.writeText(button.dataset.copyId); toast("Kayıt ID kopyalandı."); }
+  catch(e){toast("Kopyalanamadı. ID metnini seçerek kopyalayabilirsin.","error");}
+};
+window.findActivityJob=button=>{
+  const id=button.dataset.jobId;
+  $("searchInput").value=id;
+  ["filterCompanyId","filterJobType","filterDateFrom","filterDateTo","filterCurrency","filterPaymentMethod","filterHotelInvoice","filterCustomerInvoice","filterPayment"].forEach(k=>$(k).value="");
+  navigate("jobs");
+};
 window.openJobActivity=id=>{state.activityJob=id;state.activityCursor=null;navigate("activity");};
 window.resetActivity=()=>{state.activityJob=null;state.activityCursor=null;loadActivity();};
 window.refreshActivity=()=>{state.activityCursor=null;loadActivity();};
@@ -519,7 +553,7 @@ async function loadActivity(){
   $("activityNext").disabled=true;
   target.innerHTML=empty("İşlemler yükleniyor...");
   try{
-    let q=db.from("miavip_activity_log").select("id,occurred_at,actor_email,record_label,action,changes").order("id",{ascending:false}).limit(51);
+    let q=db.from("miavip_activity_log").select("id,occurred_at,actor_email,record_id,job_id,record_label,action,changes").not("action","in",'("Misafir bağlantısı eklendi","Misafir bağlantısı kaldırıldı","Misafir bağlantısı güncellendi")').order("id",{ascending:false}).limit(51);
     if(state.activityJob)q=q.eq("job_id",state.activityJob);
     if(state.activityCursor)q=q.lt("id",state.activityCursor);
     const {data,error}=await q;
@@ -528,7 +562,7 @@ async function loadActivity(){
     const rows=(data||[]).slice(0,50);
     state.activityNext=data?.length>50?rows[rows.length-1].id:null;
     $("activityNext").disabled=!state.activityNext;
-    target.innerHTML=rows.length?'<div class="activity-scroll"><table class="activity-table"><thead><tr><th>İşlem tarihi</th><th>Kullanıcı</th><th>Kayıt</th><th>Yapılan işlem</th></tr></thead><tbody>'+rows.map(r=>`<tr><td>${esc(activityDate(r.occurred_at))}</td><td>${esc(r.actor_email||"Sistem / SQL")}</td><td>${esc(r.record_label)}</td><td><b>${esc(r.action)}</b>${(Array.isArray(r.changes)?r.changes:[]).map(c=>`<div class="activity-change">${esc(c.label)}${Object.hasOwn(c,"before")?`: ${esc(activityValue(c.before))} → ${esc(activityValue(c.after))}`:" değişti"}</div>`).join("")}</td></tr>`).join("")+'</tbody></table></div>':empty("Bu filtreye ait henüz işlem kaydı yok.");
+    target.innerHTML=rows.length?'<div class="activity-scroll"><table class="activity-table"><thead><tr><th>İşlem tarihi</th><th>Kullanıcı</th><th>Kayıt</th><th>Kayıt ID</th><th>Yapılan işlem</th></tr></thead><tbody>'+rows.map(r=>`<tr><td>${esc(activityDate(r.occurred_at))}</td><td>${esc(r.actor_email||"Sistem / SQL")}</td><td>${esc(r.record_label)}</td><td>${r.job_id||r.record_id?`<div style="display:flex;flex-wrap:wrap;align-items:center;gap:5px"><code style="overflow-wrap:anywhere;user-select:all;font-size:11px">${esc(r.job_id||r.record_id)}</code><button class="secondary" type="button" style="padding:4px 8px;font-size:11px" data-copy-id="${esc(r.job_id||r.record_id)}" onclick="copyActivityId(this)">Kopyala</button>${r.job_id?`<button class="secondary" type="button" style="padding:4px 8px;font-size:11px" data-job-id="${esc(r.job_id)}" onclick="findActivityJob(this)">İşi bul</button>`:""}</div>`:"—"}</td><td><b>${esc(r.action)}</b>${(Array.isArray(r.changes)?r.changes:[]).map(c=>`<div class="activity-change">${esc(c.label)}${Object.hasOwn(c,"before")?`: ${esc(activityValue(c.before))} → ${esc(activityValue(c.after))}`:" değişti"}</div>`).join("")}</td></tr>`).join("")+'</tbody></table></div>':empty("Bu filtreye ait henüz işlem kaydı yok.");
   }catch(e){
     if(request!==activityRequest)return;
     target.innerHTML=empty("İşlem geçmişi yüklenemedi. Veritabanı kurulumu ve erişim izinlerini kontrol edin.");
