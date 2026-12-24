@@ -84,30 +84,123 @@ function setBusy(button, busy, text = "İşleniyor...") {
   }
 }
 
+// Daily reauthentication uses the Istanbul calendar, not the token refresh time.
+const DAILY_LOGIN_KEY = "miavip-hotel-daily-login-v1";
+const dailyDateFormatter = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Europe/Istanbul", year: "numeric", month: "2-digit", day: "2-digit"
+});
+let activeSession = null;
+let expiringSession = false;
+
+function istanbulDay(time = Date.now()) {
+  return dailyDateFormatter.formatToParts(new Date(time))
+    .filter(part => part.type !== "literal")
+    .map(part => part.type + ":" + part.value).join("|");
+}
+
+function sessionClaims(session) {
+  try {
+    const encoded = session.access_token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    return JSON.parse(atob(encoded));
+  } catch (_) { return {}; }
+}
+
+function rememberDailyLogin(session) {
+  const id = sessionClaims(session).session_id;
+  if (!id) return;
+  try { localStorage.setItem(DAILY_LOGIN_KEY, JSON.stringify({id, day: istanbulDay()})); }
+  catch (_) { /* The token's password authentication claim can still be used. */ }
+}
+
+function currentDailySession(session, now = Date.now()) {
+  if (!session?.user) return false;
+  const claims = sessionClaims(session);
+  if (!claims.session_id) return false;
+  const day = istanbulDay(now);
+  const passwordTimes = (Array.isArray(claims.amr) ? claims.amr : [])
+    .filter(entry => entry.method === "password" && Number.isFinite(entry.timestamp))
+    .map(entry => entry.timestamp * 1000);
+  if (passwordTimes.length) {
+    const lastPasswordTime = Math.max(...passwordTimes);
+    return lastPasswordTime <= now + 60000 && istanbulDay(lastPasswordTime) === day;
+  }
+  // Older tokens may omit AMR. Only an explicit successful password sign-in
+  // on this browser can establish the fallback for this exact session.
+  try {
+    const saved = JSON.parse(localStorage.getItem(DAILY_LOGIN_KEY) || "null");
+    return saved?.id === claims.session_id && saved.day === day;
+  } catch (_) { return false; }
+}
+
+function showSignedOut(message = "") {
+  activeSession = null;
+  state.user = null;
+  $("loginView").classList.remove("hidden");
+  $("appView").classList.add("hidden");
+  $("loginPassword").value = "";
+  if (message) $("loginError").textContent = message;
+}
+
+async function expireDailySession() {
+  if (expiringSession) return;
+  expiringSession = true;
+  const message = "Günlük oturum süresi doldu. Lütfen e-posta ve şifrenizle tekrar giriş yapın.";
+  showSignedOut(message);
+  const button = $("loginButton");
+  button.disabled = true;
+  try {
+    await db.auth.signOut({scope: "local"});
+  } catch (_) {
+    // The old session remains blocked by the daily check even if offline.
+  } finally {
+    button.disabled = false;
+    expiringSession = false;
+    if (!state.user) $("loginError").textContent = message;
+  }
+}
+
+function checkDailySession() {
+  if (activeSession && !currentDailySession(activeSession)) void expireDailySession();
+}
+
 async function init() {
   bindEvents();
   const { data: { session } } = await db.auth.getSession();
+  // Avoid waiting for other Supabase calls inside the auth callback.
+  db.auth.onAuthStateChange((_event, newSession) => {
+    setTimeout(() => { if (!expiringSession) void applySession(newSession); }, 0);
+  });
   await applySession(session);
-  db.auth.onAuthStateChange(async (_event, newSession) => applySession(newSession));
+  window.setInterval(checkDailySession, 15000);
+  window.addEventListener("focus", checkDailySession);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) checkDailySession();
+  });
+  window.addEventListener("pageshow", checkDailySession);
 }
 
 async function applySession(session) {
-  state.user = session?.user || null;
-  $("loginView").classList.toggle("hidden", !!state.user);
-  $("appView").classList.toggle("hidden", !state.user);
-  if (!state.user) return;
+  if (!session?.user) { showSignedOut(); return; }
+  if (!currentDailySession(session)) { await expireDailySession(); return; }
+  const sameSession = state.user && sessionClaims(activeSession).session_id === sessionClaims(session).session_id;
+  activeSession = session;
+  if (sameSession) return;
+  state.user = session.user;
+  $("loginView").classList.add("hidden");
+  $("appView").classList.remove("hidden");
+  $("loginError").textContent = "";
   $("userEmail").textContent = state.user.email || "Yetkili kullanıcı";
   try {
     await loadLookups();
     await Promise.all([loadDashboard(), checkLegacyDocuments()]);
   } catch (error) {
-    handleError(error, "Sistem verileri yüklenemedi");
+    if (state.user) handleError(error, "Sistem verileri yüklenemedi");
   }
 }
 
 function bindEvents() {
   $("loginForm").addEventListener("submit", login);
-  $("logoutButton").addEventListener("click", () => db.auth.signOut());
+  $("logoutButton").addEventListener("click", () => db.auth.signOut({scope:"local"}));
   $("nav").addEventListener("click", e => {
     const page = e.target.closest("button")?.dataset.page;
     if (page) navigate(page);
@@ -172,9 +265,20 @@ async function login(event) {
   const button = $("loginButton");
   setBusy(button, true, "Giriş yapılıyor...");
   $("loginError").textContent = "";
-  const { error } = await db.auth.signInWithPassword({email:value("loginEmail"), password:$("loginPassword").value});
-  setBusy(button, false);
-  if (error) $("loginError").textContent = "E-posta veya şifre hatalı.";
+  try {
+    const { data, error } = await db.auth.signInWithPassword({email:value("loginEmail"), password:$("loginPassword").value});
+    if (error || !data.session) {
+      $("loginError").textContent = "E-posta veya şifre hatalı.";
+      return;
+    }
+    rememberDailyLogin(data.session);
+    $("loginPassword").value = "";
+    await applySession(data.session);
+  } catch (_) {
+    $("loginError").textContent = "Giriş yapılamadı. Lütfen tekrar deneyin.";
+  } finally {
+    setBusy(button, false);
+  }
 }
 
 async function navigate(page) {
