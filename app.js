@@ -203,7 +203,7 @@ function bindEvents() {
   $("logoutButton").addEventListener("click", () => db.auth.signOut({scope:"local"}));
   $("nav").addEventListener("click", e => {
     const page = e.target.closest("button")?.dataset.page;
-    if (page) navigate(page);
+    if (page) { if(page==="activity"){state.activityJob=null;state.activityCursor=null;} navigate(page); }
   });
   document.addEventListener("click", e => {
     const page = e.target.closest("[data-go]")?.dataset.go;
@@ -295,6 +295,7 @@ async function navigate(page) {
   if (page === "payments") await loadSpecialJobs("payments");
   if (page === "reports") await loadReports();
   if (page === "trash") await loadTrash();
+  if (page === "activity") { if (!state.activityJob) state.activityCursor=null; await loadActivity(); }
   window.scrollTo({top:0, behavior:"smooth"});
 }
 
@@ -412,6 +413,7 @@ async function loadDashboard() {
     ["Kesilmeyen Giden Fatura", s.pending_customer_invoices || 0, "warn"], ["Bekleyen Ödeme", s.pending_payments || 0, "warn"]
   ];
   $("stats").innerHTML = cards.map(([label,val,cls]) => `<div class="stat ${cls}"><span>${esc(label)}</span><strong>${esc(val)}</strong></div>`).join("");
+  await attachLastChanges(jobs.items);
   $("recentJobs").innerHTML = jobs.items.length ? jobs.items.map(jobCard).join("") : empty("Henüz iş kaydı bulunmuyor.");
 }
 
@@ -440,6 +442,7 @@ async function loadJobs() {
     const result = await fetchJobs({...filters, offset:state.currentPage*PAGE_SIZE});
     state.jobs = result.items; state.totalJobs = result.total;
     $("filterResultSummary").textContent = `${result.total.toLocaleString("tr-TR")} iş bulundu`;
+    await attachLastChanges(result.items);
     $("jobsList").innerHTML = result.items.length ? result.items.map(jobCard).join("") : empty("Filtreye uygun kayıt bulunamadı.");
     renderPagination();
   } catch (error) { handleError(error,"İşler yüklenemedi"); }
@@ -483,13 +486,55 @@ function jobCard(job, options={}) {
       <div class="${saleMissing?"sale-missing":""}" ${saleMissing?'title="Satış tutarı girilmemiş"':""}><span>Satış${saleMissing?" · Girilmedi":""}</span><b>${money(job.sale,job.currency)}</b></div>
       <div><span>Kâr</span><b>${money(profit,job.currency)}</b></div>
     </div>
+    <div class="activity-last"><span>Son değiştiren</span><b>${esc(job.lastChange ? (job.lastChange.actor_email || "Sistem / SQL") : (job.activityUnavailable ? "Geçmiş kullanılamıyor" : "Henüz kayıt yok"))}</b>${job.lastChange?`<small>${esc(activityDate(job.lastChange.occurred_at))}</small>`:""}</div>
     <div class="job-actions">
+      <button class="secondary" onclick="openJobActivity(this.dataset.job)" data-job="${esc(job.id)}">İşlem geçmişi</button>
       ${(job.documents||[]).map((d,index)=>`<button class="secondary" title="${esc(d.original_name)}" onclick="openDocument('${d.id}')">${d.kind==="outgoing"?"Giden":"Gelen"} fatura${job.documents.length>1?` ${index+1}`:""}</button>`).join("")}
       ${deleted ? `<button class="primary" onclick="restoreJob('${job.id}',${job.version})">Geri yükle</button><button class="danger" onclick="permanentlyDeleteJob('${job.id}',${job.version},this)">Kalıcı sil</button>` : `<button class="secondary" onclick="editJob('${job.id}')">Düzenle</button><button class="danger" onclick="deleteJob('${job.id}',${job.version})">Çöpe taşı</button>`}
     </div>
   </article>`;
 }
 
+const activityDate = d => d ? new Intl.DateTimeFormat("tr-TR",{dateStyle:"short",timeStyle:"short",timeZone:"Europe/Istanbul"}).format(new Date(d)) : "-";
+let activityRequest=0;
+async function attachLastChanges(jobs){
+  if(!jobs.length)return;
+  try{
+    const {data,error}=await db.rpc("miavip_job_last_changes",{p_job_ids:jobs.map(j=>String(j.id))});
+    if(error){jobs.forEach(j=>j.activityUnavailable=true);return;}
+    const byId=new Map((data||[]).map(r=>[r.job_id,r]));
+    jobs.forEach(j=>j.lastChange=byId.get(String(j.id)));
+  }catch(e){jobs.forEach(j=>j.activityUnavailable=true);console.warn("İşlem geçmişi yüklenemedi",e);}
+}
+window.openJobActivity=id=>{state.activityJob=id;state.activityCursor=null;navigate("activity");};
+window.resetActivity=()=>{state.activityJob=null;state.activityCursor=null;loadActivity();};
+window.refreshActivity=()=>{state.activityCursor=null;loadActivity();};
+window.nextActivity=()=>{if(state.activityNext){state.activityCursor=state.activityNext;loadActivity();}};
+function activityValue(v){if(v===null||v===undefined||v==="")return "—";return typeof v==="number"?v.toLocaleString("tr-TR",{maximumFractionDigits:6}):String(v);}
+async function loadActivity(){
+  const request=++activityRequest;
+  const target=$("activityRows");
+  $("activityFilter").textContent=state.activityJob?"Seçili işe ait işlemler":"Tüm kayıtlar";
+  $("activityReset").classList.toggle("hidden",!state.activityJob);
+  $("activityNext").disabled=true;
+  target.innerHTML=empty("İşlemler yükleniyor...");
+  try{
+    let q=db.from("miavip_activity_log").select("id,occurred_at,actor_email,record_label,action,changes").order("id",{ascending:false}).limit(51);
+    if(state.activityJob)q=q.eq("job_id",state.activityJob);
+    if(state.activityCursor)q=q.lt("id",state.activityCursor);
+    const {data,error}=await q;
+    if(request!==activityRequest)return;
+    if(error)throw error;
+    const rows=(data||[]).slice(0,50);
+    state.activityNext=data?.length>50?rows[rows.length-1].id:null;
+    $("activityNext").disabled=!state.activityNext;
+    target.innerHTML=rows.length?'<div class="activity-scroll"><table class="activity-table"><thead><tr><th>İşlem tarihi</th><th>Kullanıcı</th><th>Kayıt</th><th>Yapılan işlem</th></tr></thead><tbody>'+rows.map(r=>`<tr><td>${esc(activityDate(r.occurred_at))}</td><td>${esc(r.actor_email||"Sistem / SQL")}</td><td>${esc(r.record_label)}</td><td><b>${esc(r.action)}</b>${(Array.isArray(r.changes)?r.changes:[]).map(c=>`<div class="activity-change">${esc(c.label)}${Object.hasOwn(c,"before")?`: ${esc(activityValue(c.before))} → ${esc(activityValue(c.after))}`:" değişti"}</div>`).join("")}</td></tr>`).join("")+'</tbody></table></div>':empty("Bu filtreye ait henüz işlem kaydı yok.");
+  }catch(e){
+    if(request!==activityRequest)return;
+    target.innerHTML=empty("İşlem geçmişi yüklenemedi. Veritabanı kurulumu ve erişim izinlerini kontrol edin.");
+    console.warn(e);
+  }
+}
 function badge(text, done) { return `<span class="badge ${done?"done":"pending"}">${esc(text)}</span>`; }
 function empty(text) { return `<div class="empty">${esc(text)}</div>`; }
 
@@ -1029,6 +1074,7 @@ async function loadSpecialJobs(kind){
   const target=$("paymentJobs");target.innerHTML=empty("Yükleniyor...");
   try{
     const jobs=(await fetchJobs({payment:"Bekliyor",limit:100})).items.concat((await fetchJobs({payment:"Kısmi",limit:100})).items);
+    await attachLastChanges(jobs);
     target.innerHTML=jobs.length?jobs.map(jobCard).join(""):empty("Bekleyen ödeme yok.");
   }catch(e){handleError(e,"Kayıtlar yüklenemedi");}
 }
@@ -1036,14 +1082,14 @@ async function loadSpecialJobs(kind){
 async function loadReports(){const {data,error}=await db.rpc("company_report");if(error)return handleError(error,"Rapor yüklenemedi");state.reportCompanies=Object.fromEntries((data||[]).map(r=>[r.company_id,r.company_name]));$("companyReports").innerHTML=(data||[]).map(r=>`<div class="report-card"><h3>${esc(r.company_name)}</h3><div class="report-numbers"><div><span>İş</span><b>${r.job_count}</b></div><div><span>Satış</span><b>${moneyTry(r.sale_try)}</b></div><div><span>Kâr</span><b>${moneyTry(r.profit_try)}</b></div></div><button class="secondary" onclick="downloadCompanyCsv('${r.company_id}')">CSV indir</button></div>`).join("")||empty("Raporlanacak veri yok.");}
 window.downloadCompanyCsv=async id=>{try{const name=state.reportCompanies[id]||"Firma";const rows=await getAllRows("jobs","*",q=>q.eq("company_id",id).is("deleted_at",null));const headers=["Otel","Check-in","Check-out","Oda","Maliyet","Satış","Para","Ödeme","Gelen Fatura Durumu","Giden Fatura Durumu","Notlar"];const lines=[headers,...rows.map(j=>[j.hotel_name,j.check_in,j.check_out,j.room_count,j.cost,j.sale,j.currency,j.payment_status,j.hotel_invoice_status,j.customer_invoice_status,j.notes||""])];downloadBlob(new Blob(["\uFEFF"+lines.map(row=>row.map(v=>`"${String(v??"").replace(/"/g,'""')}"`).join(";")).join("\n")],{type:"text/csv;charset=utf-8"}),`${name.replace(/[^a-z0-9]/gi,"_")}_hizmet_dokumu.csv`);}catch(e){handleError(e,"CSV oluşturulamadı");}};
 
-async function loadTrash(){try{const r=await fetchJobs({onlyDeleted:true,limit:100});$("trashJobs").innerHTML=r.items.length?r.items.map(jobCard).join(""):empty("Çöp kutusu boş.");}catch(e){handleError(e,"Çöp kutusu yüklenemedi");}}
+async function loadTrash(){try{const r=await fetchJobs({onlyDeleted:true,limit:100});await attachLastChanges(r.items);$("trashJobs").innerHTML=r.items.length?r.items.map(jobCard).join(""):empty("Çöp kutusu boş.");}catch(e){handleError(e,"Çöp kutusu yüklenemedi");}}
 
 async function checkLegacyDocuments(){const {count,error}=await db.from("job_documents").select("id",{count:"exact",head:true}).not("legacy_data_url","is",null);if(error)return;$("migrationBanner").classList.toggle("hidden",!count);$("migrationText").textContent=count?`${count} eski fatura sırayla taşınacak; işlem sırasında sayfayı kapatma.`:"";}
 async function migrateLegacyDocuments(){const button=$("migrateDocumentsButton");setBusy(button,true,"Hazırlanıyor...");try{const {data,error}=await db.from("job_documents").select("id,job_id,original_name,legacy_data_url").not("legacy_data_url","is",null);if(error)throw error;for(let i=0;i<data.length;i++){button.textContent=`Taşınıyor ${i+1}/${data.length}`;const d=data[i];const blob=dataUrlToBlob(d.legacy_data_url);const file=new File([blob],d.original_name,{type:blob.type});const safe=file.name.normalize("NFKD").replace(/[^a-zA-Z0-9._-]/g,"_").slice(-140);const path=`${d.job_id}/${crypto.randomUUID()}-${safe}`;const {error:up}=await db.storage.from("invoices").upload(path,file,{contentType:blob.type,upsert:false});if(up)throw up;const {error:upd}=await db.from("job_documents").update({storage_path:path,mime_type:blob.type,size_bytes:blob.size,legacy_data_url:null,uploaded_by:state.user.id}).eq("id",d.id);if(upd){await db.storage.from("invoices").remove([path]);throw upd;}}toast("Bütün eski faturalar güvenli dosya alanına taşındı.");await checkLegacyDocuments();}catch(e){handleError(e,"Fatura taşıma yarıda kaldı; tekrar deneyebilirsin");}finally{setBusy(button,false);}}
 function dataUrlToBlob(dataUrl){const [head,body]=dataUrl.split(",");const mime=head.match(/data:(.*?);/)?.[1]||"application/octet-stream";const bytes=atob(body);const arr=new Uint8Array(bytes.length);for(let i=0;i<bytes.length;i++)arr[i]=bytes.charCodeAt(i);return new Blob([arr],{type:mime});}
 
 async function getAllRows(table,columns="*",modify=q=>q){let out=[];for(let from=0;;from+=1000){let query=db.from(table).select(columns).range(from,from+999);query=modify(query);const {data,error}=await query;if(error)throw error;out.push(...data);if(data.length<1000)break;}return out;}
-async function downloadFullBackup(){if(!window.JSZip)return toast("Yedekleme bileşeni yüklenemedi.","error");const button=$("downloadBackupButton");setBusy(button,true,"Yedek hazırlanıyor...");try{const progress=$("backupProgress");progress.textContent="Veritabanı kayıtları alınıyor...";const tables=["companies","customers","customer_companies","payment_cards","jobs","job_customers","job_documents","audit_logs","app_settings"];const backup={version:4,created_at:new Date().toISOString(),tables:{}};for(const table of tables){backup.tables[table]=await getAllRows(table,table==="job_documents"?"id,job_id,kind,original_name,storage_path,mime_type,size_bytes,uploaded_by,created_at,deleted_at":"*");}const zip=new JSZip();zip.file("veritabani-yedegi.json",JSON.stringify(backup,null,2));const docs=backup.tables.job_documents.filter(d=>!d.deleted_at);for(let i=0;i<docs.length;i++){const d=docs[i];progress.textContent=`Faturalar ekleniyor: ${i+1}/${docs.length}`;let blob;if(d.storage_path){const {data,error}=await db.storage.from("invoices").download(d.storage_path);if(error)throw error;blob=data;}else{const {data,error}=await db.from("job_documents").select("legacy_data_url").eq("id",d.id).single();if(error)throw error;blob=dataUrlToBlob(data.legacy_data_url);}const folder=d.kind==="outgoing"?"Giden_Faturalar":"Gelen_Faturalar";zip.file(`faturalar/${folder}/${d.job_id}/${d.original_name}`,blob);}progress.textContent="ZIP dosyası oluşturuluyor...";const result=await zip.generateAsync({type:"blob",compression:"DEFLATE",compressionOptions:{level:6}});downloadBlob(result,`MIA_Otel_Sistem_Yedek_${new Date().toISOString().slice(0,10)}.zip`);progress.textContent="Yedek başarıyla indirildi.";toast("Tam sistem yedeği hazırlandı.");}catch(e){handleError(e,"Yedek oluşturulamadı");}finally{setBusy(button,false);}}
+async function downloadFullBackup(){if(!window.JSZip)return toast("Yedekleme bileşeni yüklenemedi.","error");const button=$("downloadBackupButton");setBusy(button,true,"Yedek hazırlanıyor...");try{const progress=$("backupProgress");progress.textContent="Veritabanı kayıtları alınıyor...";const tables=["companies","customers","customer_companies","payment_cards","jobs","job_customers","job_documents","audit_logs","app_settings"];const backup={version:4,created_at:new Date().toISOString(),tables:{}};for(const table of tables){backup.tables[table]=await getAllRows(table,table==="job_documents"?"id,job_id,kind,original_name,storage_path,mime_type,size_bytes,uploaded_by,created_at,deleted_at":"*");}try{backup.tables.miavip_activity_log=await getAllRows("miavip_activity_log","*",q=>q.order("id"));}catch(e){if(!["42P01","PGRST205"].includes(e.code))throw e;}const zip=new JSZip();zip.file("veritabani-yedegi.json",JSON.stringify(backup,null,2));const docs=backup.tables.job_documents.filter(d=>!d.deleted_at);for(let i=0;i<docs.length;i++){const d=docs[i];progress.textContent=`Faturalar ekleniyor: ${i+1}/${docs.length}`;let blob;if(d.storage_path){const {data,error}=await db.storage.from("invoices").download(d.storage_path);if(error)throw error;blob=data;}else{const {data,error}=await db.from("job_documents").select("legacy_data_url").eq("id",d.id).single();if(error)throw error;blob=dataUrlToBlob(data.legacy_data_url);}const folder=d.kind==="outgoing"?"Giden_Faturalar":"Gelen_Faturalar";zip.file(`faturalar/${folder}/${d.job_id}/${d.original_name}`,blob);}progress.textContent="ZIP dosyası oluşturuluyor...";const result=await zip.generateAsync({type:"blob",compression:"DEFLATE",compressionOptions:{level:6}});downloadBlob(result,`MIA_Otel_Sistem_Yedek_${new Date().toISOString().slice(0,10)}.zip`);progress.textContent="Yedek başarıyla indirildi.";toast("Tam sistem yedeği hazırlandı.");}catch(e){handleError(e,"Yedek oluşturulamadı");}finally{setBusy(button,false);}}
 function downloadBlob(blob,name){const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 
 function handleError(error, fallback) { console.error(error); toast(`${fallback}: ${error?.message || "Bilinmeyen hata"}`, "error"); }
