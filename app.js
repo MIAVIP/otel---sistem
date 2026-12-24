@@ -133,6 +133,7 @@ function currentDailySession(session, now = Date.now()) {
 }
 
 function showSignedOut(message = "") {
+  closeInvoicePreview();
   activeSession = null;
   state.user = null;
   $("loginView").classList.remove("hidden");
@@ -849,53 +850,95 @@ window.permanentlyDeleteJob = async (id,version,button) => {
   finally{setBusy(button,false);}
 };
 
-function showInvoiceOpenFallback(url,name){
+let invoicePreviewRevision=0;
+let invoicePreviewUrl=null;
+let invoicePreviewId=null;
+
+function resetInvoicePreview(){
+  invoicePreviewRevision++;
+  $("invoicePreviewFrame").removeAttribute("src");
+  $("invoicePreviewImage").removeAttribute("src");
+  $("invoicePreviewDownload").removeAttribute("href");
+  $("invoicePreviewFrame").classList.add("hidden");
+  $("invoicePreviewImage").classList.add("hidden");
+  $("invoicePreviewDownload").classList.add("hidden");
+  $("invoicePreviewRetry").classList.add("hidden");
+  if(invoicePreviewUrl){URL.revokeObjectURL(invoicePreviewUrl);invoicePreviewUrl=null;}
+  invoicePreviewId=null;
+}
+
+function closeInvoicePreview(){
   const dialog=$("invoiceOpenDialog");
-  if(!dialog||typeof dialog.showModal!=="function"){
-    window.location.assign(url);
-    return;
-  }
-  $("invoiceOpenName").textContent=name||"Fatura PDF";
-  $("invoiceOpenNewTab").href=url;
-  $("invoiceOpenSameTab").href=url;
-  // Remove signed links when dismissed; the bucket remains private.
-  dialog.onclose=()=>{
-    $("invoiceOpenNewTab").removeAttribute("href");
-    $("invoiceOpenSameTab").removeAttribute("href");
-  };
-  if(!dialog.open)dialog.showModal();
+  if(!dialog)return;
+  resetInvoicePreview();
+  if(dialog.open)dialog.close();
+}
+window.closeInvoicePreview=closeInvoicePreview;
+window.retryInvoicePreview=()=>{if(invoicePreviewId)void window.openDocument(invoicePreviewId);};
+
+// Only known document/image formats are rendered inline, never arbitrary HTML.
+async function detectInvoiceMime(blob){
+  const b=new Uint8Array(await blob.slice(0,1024).arrayBuffer());
+  const header=new TextDecoder().decode(b);
+  if(header.includes("%PDF-"))return "application/pdf";
+  if(b[0]===0xff&&b[1]===0xd8&&b[2]===0xff)return "image/jpeg";
+  if(b[0]===0x89&&b[1]===0x50&&b[2]===0x4e&&b[3]===0x47&&b[4]===0x0d&&b[5]===0x0a&&b[6]===0x1a&&b[7]===0x0a)return "image/png";
+  if(header.startsWith("RIFF")&&header.slice(8,12)==="WEBP")return "image/webp";
+  return null;
 }
 
 window.openDocument = async id => {
-  let tab=null;
-  try {
-    // Open synchronously, before any network request, to preserve user activation.
-    try{
-      tab=window.open("about:blank","_blank");
-      if(tab)tab.opener=null;
-    }catch(e){tab=null;}
+  const dialog=$("invoiceOpenDialog");
+  resetInvoicePreview();
+  invoicePreviewId=id;
+  const request=invoicePreviewRevision;
+  $("invoiceOpenName").textContent="";
+  const status=$("invoicePreviewStatus");
+  status.textContent="Fatura yükleniyor...";
+  status.classList.remove("hidden");
+  dialog.onclose=()=>{if(!dialog.open)resetInvoicePreview();};
+  if(!dialog.open)dialog.showModal();
+  try{
     const {data,error}=await db.from("job_documents").select("storage_path,legacy_data_url,original_name").eq("id",id).single();
     if(error)throw error;
-    let url;
+    if(!data)throw new Error("Fatura kaydı bulunamadı.");
+    let blob;
     if(data.storage_path){
-      const {data:signed,error:signError}=await db.storage.from("invoices").createSignedUrl(data.storage_path,300);
-      if(signError)throw signError;
-      url=signed?.signedUrl;
+      const {data:file,error:fileError}=await db.storage.from("invoices").download(data.storage_path);
+      if(fileError)throw fileError;
+      blob=file;
     }else if(data.legacy_data_url){
-      url=URL.createObjectURL(dataUrlToBlob(data.legacy_data_url));
-      setTimeout(()=>URL.revokeObjectURL(url),300000);
+      blob=dataUrlToBlob(data.legacy_data_url);
     }
-    if(!url)throw new Error("Dosya bulunamadı");
-    if(tab&&!tab.closed){
-      try{tab.location.replace(url);return;}
-      catch(e){try{tab.close();}catch{}}
+    if(!blob?.size)throw new Error("Fatura dosyası bulunamadı veya boş.");
+    const mime=await detectInvoiceMime(blob);
+    if(request!==invoicePreviewRevision||!dialog.open)return;
+    const safeType=mime||"application/octet-stream";
+    if(blob.type!==safeType)blob=new Blob([blob],{type:safeType});
+    invoicePreviewUrl=URL.createObjectURL(blob);
+    const name=data.original_name||"Fatura";
+    $("invoiceOpenName").textContent=name;
+    const link=$("invoicePreviewDownload");
+    link.href=invoicePreviewUrl;
+    link.download=name;
+    link.classList.remove("hidden");
+    if(mime==="application/pdf"){
+      const frame=$("invoicePreviewFrame");
+      frame.src=invoicePreviewUrl;
+      frame.classList.remove("hidden");
+      status.classList.add("hidden");
+    }else if(mime?.startsWith("image/")){
+      const image=$("invoicePreviewImage");
+      image.src=invoicePreviewUrl;
+      image.classList.remove("hidden");
+      status.classList.add("hidden");
+    }else{
+      status.textContent="Bu dosyanın önizlemesi desteklenmiyor. Dosyayı indirebilirsin.";
     }
-    // A blocked popup is not a missing invoice. Offer a real link that can
-    // also open in this tab without discarding an unsaved form automatically.
-    showInvoiceOpenFallback(url,data.original_name);
   }catch(error){
-    try{tab?.close();}catch{}
-    handleError(error,"Fatura açılamadı");
+    if(request!==invoicePreviewRevision||!dialog.open)return;
+    status.textContent="Fatura görüntülenemedi: "+(error?.message||"Dosya alınamadı.");
+    $("invoicePreviewRetry").classList.remove("hidden");
   }
 };
 
