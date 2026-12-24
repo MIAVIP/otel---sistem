@@ -40,6 +40,7 @@
         <button data-page="invoices">Faturalar</button>
         <button data-page="payments">Ödemeler</button>
         <button data-page="reports">Raporlama</button>
+        <button data-page="activity">Son Değişiklikler</button>
         <button data-page="trash">Çöp Kutusu</button>
         <button data-page="backup">Yedekleme</button>
       </nav>
@@ -231,6 +232,14 @@
       </section>
       <section id="page-reports" class="page">
         <div class="page-head"><div><p class="eyebrow">ANALİZ</p><h1>Firma Raporu</h1></div></div><div id="companyReports" class="report-grid"></div>
+      </section>
+      <section id="page-activity" class="page">
+        <div class="page-head"><div><h1>Son Değişiklikler</h1><p class="page-description">İşlemler Türkiye saatiyle, en yeni işlem üstte olacak şekilde listelenir.</p></div><button class="secondary" onclick="refreshActivity()">Yenile</button></div>
+        <div class="panel">
+          <div class="panel-head"><h2 id="activityFilter">Tüm kayıtlar</h2><button id="activityReset" class="secondary hidden" onclick="resetActivity()">Tüm işlemleri göster</button></div>
+          <div id="activityRows" aria-live="polite"></div>
+          <div class="activity-footer"><button id="activityNext" class="secondary" onclick="nextActivity()" disabled>Daha eski işlemler →</button></div>
+        </div>
       </section>
       <section id="page-trash" class="page">
         <div class="page-head"><div><p class="eyebrow">SİLİNEN KAYITLAR</p><h1>Çöp Kutusu</h1></div></div>
