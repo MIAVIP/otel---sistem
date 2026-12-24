@@ -11,10 +11,20 @@
   <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-  <script type="module" src="/app.js?v=20261224-trash-id-v2"></script>
+  <script type="module" src="/app.js?v=20261224-invoice-open-v3"></script>
 </head>
 <body>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <dialog id="invoiceOpenDialog" aria-labelledby="invoiceOpenTitle" style="border:1px solid #d5dbe3;border-radius:14px;padding:24px;width:min(480px,90vw);max-width:90vw;background:#fff;color:#172033;box-shadow:0 12px 50px #0003">
+    <h2 id="invoiceOpenTitle" style="margin:0 0 12px">Faturayı aç</h2>
+    <p id="invoiceOpenName" style="overflow-wrap:anywhere;font-weight:600"></p>
+    <p>Tarayıcı yeni sekmeyi engelledi. Faturayı aşağıdaki bağlantıdan açabilirsin.</p>
+    <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-top:20px">
+      <a id="invoiceOpenNewTab" target="_blank" rel="noopener noreferrer" style="font-weight:700;color:#1e567b">Yeni sekmede aç</a>
+      <a id="invoiceOpenSameTab" target="_self" rel="noreferrer" style="font-weight:700;color:#1e567b">Bu sekmede aç</a>
+      <button class="secondary" type="button" onclick="this.closest('dialog').close()">Kapat</button>
+    </div>
+  </dialog>
 
   <section id="loginView" class="login-view">
     <form id="loginForm" class="login-card">
