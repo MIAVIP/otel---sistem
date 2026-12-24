@@ -281,7 +281,7 @@ async function login(event) {
   }
 }
 
-async function navigate(page, {trashJobId=null}={}) {
+async function navigate(page, {trashJobId=null, jobResult=null}={}) {
   state.trashJobId=page==="trash"?trashJobId:null;
   state.activePage = page;
   document.querySelectorAll(".page").forEach(p => p.classList.remove("active"));
@@ -290,12 +290,12 @@ async function navigate(page, {trashJobId=null}={}) {
   document.querySelector(".sidebar").classList.remove("open");
   if (page === "dashboard") await loadDashboard();
   if (page === "newJob" && !value("jobId")) resetJobForm(false);
-  if (page === "jobs") {state.currentPage=0; await loadJobs();}
+  if (page === "jobs") {state.currentPage=0; await loadJobs(jobResult);}
   if (page === "customers") renderCustomers();
   if (page === "invoices") {state.invoicePage=0; await loadInvoiceArchive();}
   if (page === "payments") await loadSpecialJobs("payments");
   if (page === "reports") await loadReports();
-  if (page === "trash") await loadTrash();
+  if (page === "trash") await loadTrash(jobResult);
   if (page === "activity") { if (!state.activityJob) state.activityCursor=null; await loadActivity(); }
   window.scrollTo({top:0, behavior:"smooth"});
 }
@@ -455,16 +455,45 @@ async function fetchJobs({search="", hotelInvoice="", customerInvoice="", paymen
   return {items, total:Number(data?.[0]?.total_count || 0)};
 }
 
-async function loadJobs() {
+function isJobRecordId(value){return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(value||"").trim());}
+
+// Exact lookup must include both active and soft-deleted jobs.
+// If row-level visibility differs between REST and the existing trash RPC,
+// look through the authorized trash result pages as a fallback.
+async function lookupJobByRecordId(id){
+  let directError=null;
+  try{
+    const result=await fetchJobs({search:id,includeDeleted:true});
+    if(result.items.length)return result;
+  }catch(error){directError=error;}
+  const size=100;
+  for(let offset=0;;offset+=size){
+    const page=await fetchJobs({onlyDeleted:true,limit:size,offset});
+    const match=page.items.find(j=>String(j.id).toLowerCase()===String(id).toLowerCase());
+    if(match)return {items:[match],total:1};
+    if(!page.items.length||offset+page.items.length>=page.total)break;
+  }
+  if(directError)throw directError;
+  return {items:[],total:0};
+}
+
+async function loadJobs(preloaded=null) {
   $("jobsList").innerHTML = empty("Kayıtlar yükleniyor...");
   try {
     const filters = getCurrentJobFilters();
-    if (filters.dateFrom && filters.dateTo && filters.dateFrom > filters.dateTo) {
+    const exactId=isJobRecordId(filters.search);
+    if (!exactId && filters.dateFrom && filters.dateTo && filters.dateFrom > filters.dateTo) {
       $("jobsList").innerHTML = empty("Başlangıç tarihi bitiş tarihinden sonra olamaz.");
       $("filterResultSummary").textContent = "Tarih aralığını düzelt";
       return;
     }
-    const result = await fetchJobs({...filters, offset:state.currentPage*PAGE_SIZE});
+    const result = preloaded || (exactId ? await lookupJobByRecordId(filters.search) : await fetchJobs({...filters, offset:state.currentPage*PAGE_SIZE}));
+    if (exactId && (state.activePage!=="jobs" || value("searchInput")!==filters.search)) return;
+    if (exactId && result.items[0]?.deleted_at) {
+      $("searchInput").value="";
+      await navigate("trash",{trashJobId:result.items[0].id,jobResult:result});
+      return;
+    }
     state.jobs = result.items; state.totalJobs = result.total;
     $("filterResultSummary").textContent = `${result.total.toLocaleString("tr-TR")} iş bulundu`;
     await attachLastChanges(result.items);
@@ -539,13 +568,17 @@ window.findActivityJob=async button=>{
   const id=button.dataset.jobId;
   button.disabled=true;
   try{
-    const {data:job,error}=await db.from("jobs").select("id,deleted_at").eq("id",id).maybeSingle();
-    if(error)throw error;
+    const result=await lookupJobByRecordId(id);
+    const job=result.items[0];
     if(!job){toast("İş artık bulunamıyor; kalıcı olarak silinmiş olabilir.","error");return;}
-    if(job.deleted_at){await navigate("trash",{trashJobId:id});return;}
+    if(job.deleted_at){
+      $("searchInput").value="";
+      await navigate("trash",{trashJobId:job.id,jobResult:result});
+      return;
+    }
     $("searchInput").value=id;
     ["filterCompanyId","filterJobType","filterDateFrom","filterDateTo","filterCurrency","filterPaymentMethod","filterHotelInvoice","filterCustomerInvoice","filterPayment"].forEach(k=>$(k).value="");
-    await navigate("jobs");
+    await navigate("jobs",{jobResult:result});
   }catch(error){handleError(error,"İş bulunamadı");}
   finally{button.disabled=false;}
 };
@@ -1126,12 +1159,13 @@ async function loadSpecialJobs(kind){
 async function loadReports(){const {data,error}=await db.rpc("company_report");if(error)return handleError(error,"Rapor yüklenemedi");state.reportCompanies=Object.fromEntries((data||[]).map(r=>[r.company_id,r.company_name]));$("companyReports").innerHTML=(data||[]).map(r=>`<div class="report-card"><h3>${esc(r.company_name)}</h3><div class="report-numbers"><div><span>İş</span><b>${r.job_count}</b></div><div><span>Satış</span><b>${moneyTry(r.sale_try)}</b></div><div><span>Kâr</span><b>${moneyTry(r.profit_try)}</b></div></div><button class="secondary" onclick="downloadCompanyCsv('${r.company_id}')">CSV indir</button></div>`).join("")||empty("Raporlanacak veri yok.");}
 window.downloadCompanyCsv=async id=>{try{const name=state.reportCompanies[id]||"Firma";const rows=await getAllRows("jobs","*",q=>q.eq("company_id",id).is("deleted_at",null));const headers=["Otel","Check-in","Check-out","Oda","Maliyet","Satış","Para","Ödeme","Gelen Fatura Durumu","Giden Fatura Durumu","Notlar"];const lines=[headers,...rows.map(j=>[j.hotel_name,j.check_in,j.check_out,j.room_count,j.cost,j.sale,j.currency,j.payment_status,j.hotel_invoice_status,j.customer_invoice_status,j.notes||""])];downloadBlob(new Blob(["\uFEFF"+lines.map(row=>row.map(v=>`"${String(v??"").replace(/"/g,'""')}"`).join(";")).join("\n")],{type:"text/csv;charset=utf-8"}),`${name.replace(/[^a-z0-9]/gi,"_")}_hizmet_dokumu.csv`);}catch(e){handleError(e,"CSV oluşturulamadı");}};
 
-async function loadTrash(){
+async function loadTrash(preloaded=null){
   const selected=state.trashJobId;
   const target=$("trashJobs");
   target.innerHTML=empty("Kayıtlar yükleniyor...");
   try{
-    const r=await fetchJobs({onlyDeleted:true,limit:100,...(selected?{search:selected}:{})});
+    const r=preloaded || (selected ? await lookupJobByRecordId(selected) : await fetchJobs({onlyDeleted:true,limit:100}));
+    if(selected)r.items=r.items.filter(j=>j.deleted_at);
     await attachLastChanges(r.items);
     if(state.activePage!=="trash"||state.trashJobId!==selected)return;
     const toolbar=selected?'<div class="panel panel-head"><h2>Seçili silinen iş</h2><button class="secondary" type="button" onclick="showAllTrash()">Tüm çöp kutusunu göster</button></div>':"";
