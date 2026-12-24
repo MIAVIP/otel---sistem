@@ -281,7 +281,8 @@ async function login(event) {
   }
 }
 
-async function navigate(page) {
+async function navigate(page, {trashJobId=null}={}) {
+  state.trashJobId=page==="trash"?trashJobId:null;
   state.activePage = page;
   document.querySelectorAll(".page").forEach(p => p.classList.remove("active"));
   $(`page-${page}`).classList.add("active");
@@ -534,12 +535,21 @@ window.copyActivityId=async button=>{
   try { await navigator.clipboard.writeText(button.dataset.copyId); toast("Kayıt ID kopyalandı."); }
   catch(e){toast("Kopyalanamadı. ID metnini seçerek kopyalayabilirsin.","error");}
 };
-window.findActivityJob=button=>{
+window.findActivityJob=async button=>{
   const id=button.dataset.jobId;
-  $("searchInput").value=id;
-  ["filterCompanyId","filterJobType","filterDateFrom","filterDateTo","filterCurrency","filterPaymentMethod","filterHotelInvoice","filterCustomerInvoice","filterPayment"].forEach(k=>$(k).value="");
-  navigate("jobs");
+  button.disabled=true;
+  try{
+    const {data:job,error}=await db.from("jobs").select("id,deleted_at").eq("id",id).maybeSingle();
+    if(error)throw error;
+    if(!job){toast("İş artık bulunamıyor; kalıcı olarak silinmiş olabilir.","error");return;}
+    if(job.deleted_at){await navigate("trash",{trashJobId:id});return;}
+    $("searchInput").value=id;
+    ["filterCompanyId","filterJobType","filterDateFrom","filterDateTo","filterCurrency","filterPaymentMethod","filterHotelInvoice","filterCustomerInvoice","filterPayment"].forEach(k=>$(k).value="");
+    await navigate("jobs");
+  }catch(error){handleError(error,"İş bulunamadı");}
+  finally{button.disabled=false;}
 };
+window.showAllTrash=()=>navigate("trash");
 window.openJobActivity=id=>{state.activityJob=id;state.activityCursor=null;navigate("activity");};
 window.resetActivity=()=>{state.activityJob=null;state.activityCursor=null;loadActivity();};
 window.refreshActivity=()=>{state.activityCursor=null;loadActivity();};
@@ -770,7 +780,7 @@ window.deleteJob = async (id,version) => {
 window.restoreJob = async (id,version) => {
   const {data,error}=await db.from("jobs").update({deleted_at:null}).eq("id",id).eq("version",version).select("id");
   if(error || !data?.length) return toast("Kayıt geri yüklenemedi.","error");
-  toast("İş geri yüklendi."); await loadTrash();
+  toast("İş geri yüklendi."); state.trashJobId=null; await loadTrash();
 };
 
 async function removeStorageObjects(paths){
@@ -799,7 +809,7 @@ window.permanentlyDeleteJob = async (id,version,button) => {
     if(!data?.ok)return toast(data?.message||"İş kalıcı olarak silinemedi.","error");
     const paths=Array.isArray(data.storage_paths)?data.storage_paths.filter(Boolean):[];
     const failures=await removeStorageObjects(paths);
-    await loadTrash();
+    state.trashJobId=null; await loadTrash();
     if(failures.length)toast(`İş kalıcı silindi; ${failures.length} fatura dosyası temizlenirken uyarı oluştu.`,"error");
     else toast("İş ve bağlı fatura dosyaları kalıcı olarak silindi.");
   }catch(error){handleError(error,"İş kalıcı olarak silinemedi");}
@@ -1116,7 +1126,18 @@ async function loadSpecialJobs(kind){
 async function loadReports(){const {data,error}=await db.rpc("company_report");if(error)return handleError(error,"Rapor yüklenemedi");state.reportCompanies=Object.fromEntries((data||[]).map(r=>[r.company_id,r.company_name]));$("companyReports").innerHTML=(data||[]).map(r=>`<div class="report-card"><h3>${esc(r.company_name)}</h3><div class="report-numbers"><div><span>İş</span><b>${r.job_count}</b></div><div><span>Satış</span><b>${moneyTry(r.sale_try)}</b></div><div><span>Kâr</span><b>${moneyTry(r.profit_try)}</b></div></div><button class="secondary" onclick="downloadCompanyCsv('${r.company_id}')">CSV indir</button></div>`).join("")||empty("Raporlanacak veri yok.");}
 window.downloadCompanyCsv=async id=>{try{const name=state.reportCompanies[id]||"Firma";const rows=await getAllRows("jobs","*",q=>q.eq("company_id",id).is("deleted_at",null));const headers=["Otel","Check-in","Check-out","Oda","Maliyet","Satış","Para","Ödeme","Gelen Fatura Durumu","Giden Fatura Durumu","Notlar"];const lines=[headers,...rows.map(j=>[j.hotel_name,j.check_in,j.check_out,j.room_count,j.cost,j.sale,j.currency,j.payment_status,j.hotel_invoice_status,j.customer_invoice_status,j.notes||""])];downloadBlob(new Blob(["\uFEFF"+lines.map(row=>row.map(v=>`"${String(v??"").replace(/"/g,'""')}"`).join(";")).join("\n")],{type:"text/csv;charset=utf-8"}),`${name.replace(/[^a-z0-9]/gi,"_")}_hizmet_dokumu.csv`);}catch(e){handleError(e,"CSV oluşturulamadı");}};
 
-async function loadTrash(){try{const r=await fetchJobs({onlyDeleted:true,limit:100});await attachLastChanges(r.items);$("trashJobs").innerHTML=r.items.length?r.items.map(jobCard).join(""):empty("Çöp kutusu boş.");}catch(e){handleError(e,"Çöp kutusu yüklenemedi");}}
+async function loadTrash(){
+  const selected=state.trashJobId;
+  const target=$("trashJobs");
+  target.innerHTML=empty("Kayıtlar yükleniyor...");
+  try{
+    const r=await fetchJobs({onlyDeleted:true,limit:100,...(selected?{search:selected}:{})});
+    await attachLastChanges(r.items);
+    if(state.activePage!=="trash"||state.trashJobId!==selected)return;
+    const toolbar=selected?'<div class="panel panel-head"><h2>Seçili silinen iş</h2><button class="secondary" type="button" onclick="showAllTrash()">Tüm çöp kutusunu göster</button></div>':"";
+    target.innerHTML=toolbar+(r.items.length?r.items.map(jobCard).join(""):empty(selected?"Bu iş artık çöp kutusunda bulunmuyor.":"Çöp kutusu boş."));
+  }catch(e){handleError(e,"Çöp kutusu yüklenemedi");}
+}
 
 async function checkLegacyDocuments(){const {count,error}=await db.from("job_documents").select("id",{count:"exact",head:true}).not("legacy_data_url","is",null);if(error)return;$("migrationBanner").classList.toggle("hidden",!count);$("migrationText").textContent=count?`${count} eski fatura sırayla taşınacak; işlem sırasında sayfayı kapatma.`:"";}
 async function migrateLegacyDocuments(){const button=$("migrateDocumentsButton");setBusy(button,true,"Hazırlanıyor...");try{const {data,error}=await db.from("job_documents").select("id,job_id,original_name,legacy_data_url").not("legacy_data_url","is",null);if(error)throw error;for(let i=0;i<data.length;i++){button.textContent=`Taşınıyor ${i+1}/${data.length}`;const d=data[i];const blob=dataUrlToBlob(d.legacy_data_url);const file=new File([blob],d.original_name,{type:blob.type});const safe=file.name.normalize("NFKD").replace(/[^a-zA-Z0-9._-]/g,"_").slice(-140);const path=`${d.job_id}/${crypto.randomUUID()}-${safe}`;const {error:up}=await db.storage.from("invoices").upload(path,file,{contentType:blob.type,upsert:false});if(up)throw up;const {error:upd}=await db.from("job_documents").update({storage_path:path,mime_type:blob.type,size_bytes:blob.size,legacy_data_url:null,uploaded_by:state.user.id}).eq("id",d.id);if(upd){await db.storage.from("invoices").remove([path]);throw upd;}}toast("Bütün eski faturalar güvenli dosya alanına taşındı.");await checkLegacyDocuments();}catch(e){handleError(e,"Fatura taşıma yarıda kaldı; tekrar deneyebilirsin");}finally{setBusy(button,false);}}
