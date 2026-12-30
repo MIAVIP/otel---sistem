@@ -9,7 +9,7 @@
   <link rel="apple-touch-icon" href="/logo.png">
   <link rel="stylesheet" href="styles.css?v=20261230-dashboard-year-v1">
   <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script type="module" src="/app.js?v=20261230-performance-v1"></script>
+  <script type="module" src="/app.js?v=20261230-card-options-v1"></script>
 </head>
 <body>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
@@ -127,8 +127,8 @@
               <label class="money-field">Maliyet (KDV dahil)<span class="money-input"><input id="cost" type="text" inputmode="decimal" value="0,00" autocomplete="off"><b id="costCurrencySymbol">₺</b></span></label>
               <label class="money-field">Satış (KDV dahil)<span class="money-input"><input id="sale" type="text" inputmode="decimal" value="0,00" autocomplete="off"><b id="saleCurrencySymbol">₺</b></span></label>
               <label>Kur<input id="exchangeRate" type="number" min="0.000001" step="0.000001" value="1"></label>
-              <label>Ödeme yöntemi<select id="paymentMethod"><option>Havale</option><option>Kredi Kartı</option><option>Sanal Kart</option><option>Nakit</option><option>Cari</option></select></label>
-              <label id="cardField" class="hidden span-2">Kart<select id="paymentCardId"></select><span class="inline-mini"><input id="newCardName" placeholder="Yeni kart adı / son 4 hane"><button id="addCardButton" type="button" class="secondary">Ekle</button></span></label>
+              <label>Ödeme yöntemi<select id="paymentMethod"><option>Havale</option><option>Kredi Kartı</option><option>Nakit</option><option>Cari</option></select></label>
+              <label id="cardField" class="hidden span-2">Kart<select id="paymentCardId"><option value="">Kart seç</option></select></label>
             </div>
           </section>
 
@@ -176,7 +176,7 @@
             <label>Tarih başlangıç<input id="filterDateFrom" type="date"></label>
             <label>Tarih bitiş<input id="filterDateTo" type="date"></label>
             <label>Para birimi<select id="filterCurrency"><option value="">Tümü</option><option>TL</option><option>EUR</option><option>USD</option></select></label>
-            <label>Ödeme yöntemi<select id="filterPaymentMethod"><option value="">Tümü</option><option>Havale</option><option>Kredi Kartı</option><option>Sanal Kart</option><option>Nakit</option><option>Cari</option></select></label>
+            <label>Ödeme yöntemi<select id="filterPaymentMethod"><option value="">Tümü</option><option>Havale</option><option>Kredi Kartı</option><option value="Sanal Kart">Sanal Kart (eski kayıtlar)</option><option>Nakit</option><option>Cari</option></select></label>
             <label>Gelen fatura durumu<select id="filterHotelInvoice"><option value="">Tümü</option><option>Bekliyor</option><option>Geldi</option><option>Gerek Yok</option></select></label>
             <label>Giden fatura durumu<select id="filterCustomerInvoice"><option value="">Tümü</option><option>Kesilmedi</option><option>Kesildi</option></select></label>
             <label>Ödeme durumu<select id="filterPayment"><option value="">Tümü</option><option>Bekliyor</option><option>Alındı</option><option>Kısmi</option></select></label>

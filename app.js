@@ -1,3 +1,4 @@
+import { APPROVED_CARDS, cardOptions, originalCardChoice, paymentChoice } from "./payment-cards.mjs";
 import { dashboardYear, dashboardYears, dashboardBounds, annualDashboardStats } from "./dashboard-year.mjs";
 
 const SUPABASE_URL = "https://mpwspnccuaqyitwghqip.supabase.co";
@@ -12,6 +13,7 @@ const state = {
   customers: [],
   customerCompanies: [],
   cards: [],
+  originalPayment: null,
   jobs: [],
   currentPage: 0,
   totalJobs: 0,
@@ -251,7 +253,6 @@ function bindEvents() {
   $("cancelEditButton").addEventListener("click", resetJobForm);
   $("addCompanyButton").addEventListener("click", addCompanyFromForm);
   $("addCustomerButton").addEventListener("click", addCustomerFromForm);
-  $("addCardButton").addEventListener("click", addCardFromForm);
   $("customerPageAdd").addEventListener("click", addCustomerFromPage);
   $("paymentMethod").addEventListener("change", toggleCardField);
   $("customerSearch").addEventListener("input", renderCustomerSearchResults);
@@ -350,7 +351,7 @@ async function loadLookups() {
   fillSelect($("customerListCompanyFilter"), state.companies, "Tüm firmalar");
   fillSelect($("invoiceCompanyId"), state.companies, "Tüm firmalar");
   fillSelect($("customerIds"), state.customers, null);
-  fillSelect($("paymentCardId"), state.cards, "Kart seç");
+  renderPaymentCards();
   renderCustomerPageCompanyChecks();
   renderSelectedCustomers();
 }
@@ -798,12 +799,14 @@ async function saveJob(event) {
   if (!value("companyId") || !value("hotelName")) return toast("Firma ve otel zorunludur.","error");
   const button = $("saveJobButton"); setBusy(button,true,"Kaydediliyor...");
   try {
+    const paymentMethod=value("paymentMethod");
+    const paymentCardId=await resolvePaymentCard(paymentMethod,value("paymentCardId"));
     const payload = {
       company_id:value("companyId"), hotel_name:value("hotelName"), room_count:Number(value("roomCount")||1),
       room_type:value("roomType"), check_in:value("checkIn"), check_out:value("checkOut"), requester:value("requester"),
       request_channel:value("requestChannel"), job_type:value("jobType"), cost:parseMoneyInput(value("cost")), sale:parseMoneyInput(value("sale")),
-      currency:value("currency"), exchange_rate:Number(value("exchangeRate")||1), payment_method:value("paymentMethod"),
-      payment_card_id:value("paymentCardId"), hotel_invoice_status:value("hotelInvoiceStatus"),
+      currency:value("currency"), exchange_rate:Number(value("exchangeRate")||1), payment_method:paymentMethod,
+      payment_card_id:paymentCardId, hotel_invoice_status:value("hotelInvoiceStatus"),
       customer_invoice_status:value("customerInvoiceStatus"), payment_status:value("paymentStatus"), extras:value("extras"), notes:value("notes")
     };
     const customerIds=selectedValues("customerIds");
@@ -869,7 +872,10 @@ window.editJob = async id => {
 
 function fillJobForm(job) {
   $("jobFormTitle").textContent="İşi Düzenle"; $("saveJobButton").textContent="Değişiklikleri kaydet"; $("cancelEditButton").classList.remove("hidden");
-  const map={jobId:job.id,jobVersion:job.version,companyId:job.company_id,hotelName:job.hotel_name,roomCount:job.room_count,roomType:job.room_type||"",checkIn:job.check_in||"",checkOut:job.check_out||"",requester:job.requester||"",requestChannel:job.request_channel,jobType:job.job_type,cost:job.cost,sale:job.sale,currency:job.currency,exchangeRate:job.exchange_rate,paymentMethod:job.payment_method,paymentCardId:job.payment_card_id||"",hotelInvoiceStatus:job.hotel_invoice_status,customerInvoiceStatus:job.customer_invoice_status,paymentStatus:job.payment_status,extras:job.extras||"",notes:job.notes||""};
+  state.originalPayment={method:job.payment_method,cardId:job.payment_card_id||""};
+  renderPaymentMethods();
+  renderPaymentCards(originalCardChoice(state.cards,state.originalPayment));
+  const map={jobId:job.id,jobVersion:job.version,companyId:job.company_id,hotelName:job.hotel_name,roomCount:job.room_count,roomType:job.room_type||"",checkIn:job.check_in||"",checkOut:job.check_out||"",requester:job.requester||"",requestChannel:job.request_channel,jobType:job.job_type,cost:job.cost,sale:job.sale,currency:job.currency,exchangeRate:job.exchange_rate,paymentMethod:job.payment_method,hotelInvoiceStatus:job.hotel_invoice_status,customerInvoiceStatus:job.customer_invoice_status,paymentStatus:job.payment_status,extras:job.extras||"",notes:job.notes||""};
   Object.entries(map).forEach(([id,val])=>$(id).value=val);
   setMoneyField("cost",job.cost);setMoneyField("sale",job.sale);
   updateMoneyCurrencySymbols();
@@ -887,6 +893,8 @@ function renderExistingDocuments(documents,kind,targetId){
 }
 
 function resetJobForm(go=true) {
+  state.originalPayment=null;
+  renderPaymentMethods(); renderPaymentCards("");
   $("jobForm").reset(); $("jobId").value=""; $("jobVersion").value=""; $("roomCount").value="1"; $("exchangeRate").value="1"; setMoneyField("cost",0); setMoneyField("sale",0);
   $("jobCreatedAt").value="";$("jobCreatedAtField").classList.add("hidden");
   [...$("customerIds").options].forEach(o=>o.selected=false); $("customerSearch").value=""; renderSelectedCustomers(); renderCustomerSearchResults();
@@ -1079,7 +1087,7 @@ async function addCustomerFromPage(){
   if(!companyIds.length)return toast("En az bir firma seç.","error");
   try{await addCustomer(name,companyIds);$("customerPageName").value="";document.querySelectorAll("#customerPageCompanyChecks input").forEach(input=>input.checked=false);renderCustomers();toast("Müşteri seçili firmalara eklendi.");}catch(e){handleError(e,"Müşteri eklenemedi");}
 }
-async function addCardFromForm(){const name=value("newCardName");if(!name)return toast("Kart adını veya son 4 haneyi yaz.","error");const {data,error}=await db.from("payment_cards").insert({name}).select("id,name").single();if(error)return handleError(error,"Kart eklenemedi");state.cards.push(data);state.cards.sort((a,b)=>a.name.localeCompare(b.name,"tr"));fillSelect($("paymentCardId"),state.cards,"Kart seç");$("paymentCardId").value=data.id;$("newCardName").value="";toast("Kart eklendi.");}
+
 
 function renderCustomers(){
   const query=value("customerListSearch").toLocaleLowerCase("tr-TR"), companyFilter=value("customerListCompanyFilter");
@@ -1155,7 +1163,54 @@ window.removeCustomerCompany=removeCustomerCompany;
 window.archiveCompany=archiveCompany;
 window.archiveCustomer=archiveCustomer;
 
-function toggleCardField(){const show=["Kredi Kartı","Sanal Kart"].includes(value("paymentMethod"));$("cardField").classList.toggle("hidden",!show);if(!show)$("paymentCardId").value="";}
+function renderPaymentMethods(){
+  const select=$("paymentMethod");
+  select.querySelectorAll("[data-legacy]").forEach(option=>option.remove());
+  if(state.originalPayment?.method==="Sanal Kart"){
+    const option=new Option("Sanal Kart (eski kayıt)","Sanal Kart");
+    option.hidden=true;option.disabled=true;option.dataset.legacy="1";
+    select.add(option);
+  }
+}
+function renderPaymentCards(choice=value("paymentCardId")){
+  const select=$("paymentCardId");
+  select.replaceChildren(new Option("Kart seç",""));
+  for(const card of cardOptions(state.cards,state.originalPayment)){
+    const option=new Option(card.label,card.value);
+    if(card.legacy){option.hidden=true;option.disabled=true;}
+    select.add(option);
+  }
+  select.value=choice;
+  if(select.selectedIndex<0)select.value="";
+}
+function toggleCardField(){
+  const method=value("paymentMethod"),show=["Kredi Kartı","Sanal Kart"].includes(method);
+  $("cardField").classList.toggle("hidden",!show);
+  // Historical values can be kept, but no new virtual card or unapproved card can be chosen.
+  if(!show)$("paymentCardId").value="";
+  if(method!=="Sanal Kart"&&$("paymentCardId").value.startsWith("legacy:")&&state.originalPayment?.method!==method)$("paymentCardId").value="";
+}
+async function resolvePaymentCard(method,choice){
+  const result=paymentChoice({method,choice,original:state.originalPayment,cards:state.cards});
+  if(!result.name)return result.cardId;
+  // Use the existing card table and foreign key rather than putting a label into a UUID field.
+  // Create only the fixed, approved name when it has not yet been registered.
+  if(!APPROVED_CARDS.includes(result.name))throw new Error("Kart seçimi geçersiz.");
+  async function find(){
+    const {data,error}=await db.from("payment_cards").select("id,name").eq("name",result.name).is("deleted_at",null).order("id").limit(1);
+    if(error)throw error;
+    return data?.[0];
+  }
+  let card=await find();
+  if(!card){
+    const {data,error}=await db.from("payment_cards").insert({name:result.name}).select("id,name").single();
+    if(error){card=await find();if(!card)throw error;}
+    else card=data;
+  }
+  if(!card?.id)throw new Error("Kart kaydedilemedi. Tekrar deneyin.");
+  if(!state.cards.some(existing=>existing.id===card.id))state.cards.push(card);
+  return card.id;
+}
 async function fetchRate(currency){try{const response=await fetch(`https://open.er-api.com/v6/latest/${currency}`);const data=await response.json();if(data?.rates?.TRY)$("exchangeRate").value=Number(data.rates.TRY).toFixed(6);else throw new Error();}catch{toast("Kur alınamadı; elle yazabilirsin.","error");}}
 
 function getInvoiceFilters(){
