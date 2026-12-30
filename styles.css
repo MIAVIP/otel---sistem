@@ -29,3 +29,5 @@ input[readonly]{background:#f2f4f7;color:#667085;cursor:not-allowed}
 
 /* Dashboard year switch */
 .dashboard-period{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin:0 0 18px}.dashboard-year-tabs{display:flex;gap:6px;flex-wrap:wrap}.dashboard-year-tabs button.active{background:#10253f;color:#fff;border-color:#10253f}.dashboard-period>span{font-size:13px;color:#667085}
+
+.card-spending-summary{display:flex;justify-content:space-between;align-items:center;gap:18px;flex-wrap:wrap;margin-bottom:16px;border-left:4px solid #b18b3b}.card-spending-summary.hidden{display:none}.card-spending-summary>div:first-child{display:grid;gap:5px;min-width:0}.card-spending-summary span,.card-spending-summary small{color:var(--muted);font-size:13px}.card-spending-summary strong{font-size:26px;line-height:1.2;overflow-wrap:anywhere}.card-spending-currencies{display:flex;gap:10px;flex-wrap:wrap}.card-spending-currencies span{border:1px solid var(--line);border-radius:9px;padding:8px 10px;display:grid;gap:4px}.card-spending-currencies b{color:var(--text)}.job-payment-card b{overflow-wrap:anywhere}

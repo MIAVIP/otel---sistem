@@ -7,9 +7,9 @@
   <title>MIA VIP | Otel İş Takip</title>
   <link rel="icon" type="image/png" href="/logo.png">
   <link rel="apple-touch-icon" href="/logo.png">
-  <link rel="stylesheet" href="styles.css?v=20261230-dashboard-year-v1">
+  <link rel="stylesheet" href="styles.css?v=20261230-card-filter-v1">
   <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script type="module" src="/app.js?v=20261230-card-options-v1"></script>
+  <script type="module" src="/app.js?v=20261230-card-filter-v1"></script>
 </head>
 <body>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
@@ -177,6 +177,7 @@
             <label>Tarih bitiş<input id="filterDateTo" type="date"></label>
             <label>Para birimi<select id="filterCurrency"><option value="">Tümü</option><option>TL</option><option>EUR</option><option>USD</option></select></label>
             <label>Ödeme yöntemi<select id="filterPaymentMethod"><option value="">Tümü</option><option>Havale</option><option>Kredi Kartı</option><option value="Sanal Kart">Sanal Kart (eski kayıtlar)</option><option>Nakit</option><option>Cari</option></select></label>
+            <label>Kart / Hesap<select id="filterCard"><option value="">Tüm kartlar</option></select></label>
             <label>Gelen fatura durumu<select id="filterHotelInvoice"><option value="">Tümü</option><option>Bekliyor</option><option>Geldi</option><option>Gerek Yok</option></select></label>
             <label>Giden fatura durumu<select id="filterCustomerInvoice"><option value="">Tümü</option><option>Kesilmedi</option><option>Kesildi</option></select></label>
             <label>Ödeme durumu<select id="filterPayment"><option value="">Tümü</option><option>Bekliyor</option><option>Alındı</option><option>Kısmi</option></select></label>
@@ -187,6 +188,7 @@
             <div><button id="clearJobFiltersButton" class="secondary" type="button">Filtreleri temizle</button><button id="exportFilteredJobsButton" class="primary" type="button">Filtrelenenleri Excel indir</button></div>
           </div>
         </div>
+        <div id="cardSpendingSummary" class="panel card-spending-summary hidden" aria-live="polite"></div>
         <div id="jobsList"></div><div id="pagination" class="pagination"></div>
       </section>
 
