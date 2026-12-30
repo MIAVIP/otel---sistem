@@ -7,11 +7,11 @@
   <title>MIA VIP | Otel İş Takip</title>
   <link rel="icon" type="image/png" href="/logo.png">
   <link rel="apple-touch-icon" href="/logo.png">
-  <link rel="stylesheet" href="styles.css?v=20261224-invoice-preview-v4">
+  <link rel="stylesheet" href="styles.css?v=20261230-dashboard-year-v1">
   <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-  <script type="module" src="/app.js?v=20261224-invoice-preview-v4"></script>
+  <script type="module" src="/app.js?v=20261230-dashboard-year-v1"></script>
 </head>
 <body>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
@@ -79,6 +79,7 @@
 
       <section id="page-dashboard" class="page active">
         <div class="page-head"><div><p class="eyebrow">OPERASYON ÖZETİ</p><h1>Genel Bakış</h1></div><button data-go="newJob" class="primary">+ Yeni iş</button></div>
+        <div class="dashboard-period"><div id="dashboardYearTabs" class="dashboard-year-tabs" role="group" aria-label="Dashboard yılı"></div><span id="dashboardYearLabel"></span></div>
         <div id="stats" class="stats-grid"></div>
         <div class="panel"><div class="panel-head"><h2>Son İşler</h2><button data-go="jobs" class="link-button">Tümünü gör</button></div><div id="recentJobs"></div></div>
       </section>

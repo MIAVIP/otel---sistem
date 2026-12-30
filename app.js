@@ -1,3 +1,5 @@
+import { dashboardYear, dashboardYears, dashboardBounds, annualDashboardStats } from "./dashboard-year.mjs";
+
 const SUPABASE_URL = "https://mpwspnccuaqyitwghqip.supabase.co";
 const SUPABASE_KEY = "sb_publishable_lWeTQWJVlynCDmQWcdDSVQ_E0AfIJJX";
 const PAGE_SIZE = 50;
@@ -17,6 +19,8 @@ const state = {
   invoiceTotal: 0,
   reportCompanies: {},
   activePage: "dashboard",
+  dashboardYear: dashboardYear(),
+  dashboardRequest: 0,
   searchTimer: null,
   invoiceSearchTimer: null
 };
@@ -200,6 +204,12 @@ async function applySession(session) {
 }
 
 function bindEvents() {
+  $("dashboardYearTabs").addEventListener("click", event => {
+    const button=event.target.closest("button[data-dashboard-year]");
+    if(!button)return;
+    state.dashboardYear=Number(button.dataset.dashboardYear);
+    void loadDashboard().catch(error=>handleError(error,"Dashboard yüklenemedi"));
+  });
   $("loginForm").addEventListener("submit", login);
   $("logoutButton").addEventListener("click", () => db.auth.signOut({scope:"local"}));
   $("nav").addEventListener("click", e => {
@@ -401,22 +411,44 @@ window.selectCustomer = selectCustomer;
 window.removeSelectedCustomer = removeSelectedCustomer;
 
 async function loadDashboard() {
-  const [{data:stats,error}, jobs] = await Promise.all([
-    db.rpc("dashboard_stats"),
-    fetchJobs({limit:5,offset:0})
-  ]);
-  if (error) throw error;
-  const s = stats || {};
-  const profitRate = Number(s.total_sale_try) ? Number(s.total_profit_try)/Number(s.total_sale_try)*100 : 0;
-  const cards = [
-    ["Toplam İş", s.total_jobs || 0, ""], ["Toplam Maliyet", moneyTry(s.total_cost_try), ""],
-    ["Toplam Satış", moneyTry(s.total_sale_try), ""], ["Toplam Kâr", moneyTry(s.total_profit_try), "good"],
-    ["Kâr Oranı", `%${profitRate.toFixed(1)}`, "good"], ["Bekleyen Gelen Fatura (Otel)", s.pending_hotel_invoices || 0, "warn"],
-    ["Kesilmeyen Giden Fatura", s.pending_customer_invoices || 0, "warn"], ["Bekleyen Ödeme", s.pending_payments || 0, "warn"]
-  ];
-  $("stats").innerHTML = cards.map(([label,val,cls]) => `<div class="stat ${cls}"><span>${esc(label)}</span><strong>${esc(val)}</strong></div>`).join("");
-  await attachLastChanges(jobs.items);
-  $("recentJobs").innerHTML = jobs.items.length ? jobs.items.map(jobCard).join("") : empty("Henüz iş kaydı bulunmuyor.");
+  const year=state.dashboardYear;
+  const request=++state.dashboardRequest;
+  const {from,to}=dashboardBounds(year);
+  $("dashboardYearTabs").innerHTML=dashboardYears().map(y=>`<button type="button" data-dashboard-year="${y}" class="secondary${y===year?" active":""}" aria-pressed="${y===year}">${y}</button>`).join("");
+  $("dashboardYearLabel").textContent=`${year} · İlk kayıt tarihine göre`;
+  $("stats").innerHTML='<div class="stat"><span>Veriler yükleniyor…</span><strong>—</strong></div>';
+  $("recentJobs").innerHTML=empty("İşler yükleniyor…");
+  try {
+    const records=[];
+    // Use the immutable job creation timestamp, not document or update timestamps.
+    for(;;){
+      const {data,error}=await db.from("jobs").select("id,created_at,cost,sale,exchange_rate,hotel_invoice_status,customer_invoice_status,payment_status").is("deleted_at",null).gte("created_at",from).lt("created_at",to).order("created_at",{ascending:false}).order("id").range(records.length,records.length+499);
+      if(error)throw error;
+      if(request!==state.dashboardRequest)return;
+      if(!data?.length)break;
+      records.push(...data);
+    }
+    const s=annualDashboardStats(records);
+    const profitRate=s.total_sale_try?s.total_profit_try/s.total_sale_try*100:0;
+    const cards=[
+      ["Toplam İş",s.total_jobs,""], ["Toplam Maliyet",moneyTry(s.total_cost_try),""],
+      ["Toplam Satış",moneyTry(s.total_sale_try),""], ["Toplam Kâr",moneyTry(s.total_profit_try),"good"],
+      ["Kâr Oranı",`%${profitRate.toFixed(1)}`,"good"], ["Bekleyen Gelen Fatura (Otel)",s.pending_hotel_invoices,"warn"],
+      ["Kesilmeyen Giden Fatura",s.pending_customer_invoices,"warn"], ["Bekleyen Ödeme",s.pending_payments,"warn"]
+    ];
+    if(request!==state.dashboardRequest)return;
+    $("stats").innerHTML=cards.map(([label,val,cls])=>`<div class="stat ${cls}"><span>${esc(label)}</span><strong>${esc(val)}</strong></div>`).join("");
+    // Exact-ID lookup retains the existing company, guest, invoice and activity details.
+    const recent=(await Promise.all(records.slice(0,5).map(job=>fetchJobs({search:job.id,limit:1})))).flatMap(result=>result.items);
+    await attachLastChanges(recent);
+    if(request!==state.dashboardRequest)return;
+    $("recentJobs").innerHTML=recent.length?recent.map(jobCard).join(""):empty(`${year} yılına ait henüz iş kaydı bulunmuyor.`);
+  } catch(error) {
+    if(request!==state.dashboardRequest)return;
+    $("stats").innerHTML=empty("Yıl verileri alınamadı.");
+    $("recentJobs").innerHTML=empty("İşler alınamadı.");
+    throw error;
+  }
 }
 
 async function fetchJobs({search="", hotelInvoice="", customerInvoice="", payment="", companyId="", jobType="", dateField="check_in", dateFrom="", dateTo="", currency="", paymentMethod="", sort="created_desc", includeDeleted=false, onlyDeleted=false, limit=PAGE_SIZE, offset=0}={}) {
